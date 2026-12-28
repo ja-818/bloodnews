@@ -1,0 +1,302 @@
+/// How the page looks. Styles are in style.css.
+namespace bloodnews
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(if s.dark { "page dark" } else { "page" })
+        top_bar(s, mut v)
+        if s.rows.len() > 0u64 {
+            draw_list(s, mut v)
+            return
+        }
+        v.main_el { v =>
+            if s.story is .Some(story) { draw_story(s, story, mut v) }
+            if s.about is .Some(about) { draw_about(s, about, mut v) }
+            if s.can_write { write_box(s, mut v) }
+            draw_comments(s, mut v)
+        }
+        if s.comments.len() > 1u64 {
+            v.button { v =>
+                v.class("next")
+                v.type_attr("button")
+                v.on_click(.Next)
+                v.text("Next thread ↓")
+            }
+        }
+    }
+}
+
+priv fn top_bar(s: State, mut v: web.View<Msg>) {
+    v.header { v =>
+        v.class("bar")
+        v.a("news") { v =>
+            v.class("name")
+            v.text("Hacker News")
+        }
+        if !s.account.link.is_empty() {
+            v.a(s.account.link) { v =>
+                v.class("quiet")
+                v.text(if s.account.name.is_empty() { "Log in" } else { s.account.name })
+            }
+        }
+        quiet_button(if s.dark { "Light" } else { "Dark" }, .Theme, mut v)
+        quiet_button("Original page", .Original, mut v)
+    }
+}
+
+priv fn quiet_button(label: str, move msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class("quiet")
+        v.type_attr("button")
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+priv fn vote_button(voted: bool, label: str, move msg: Msg, mut v: web.View<Msg>) {
+    v.button { v =>
+        v.class(if voted { "vote on" } else { "vote" })
+        v.type_attr("button")
+        v.aria("pressed", if voted { "true" } else { "false" })
+        v.aria_label("Upvote")
+        v.on_click(msg)
+        v.text(label)
+    }
+}
+
+priv fn user_link(name: str, mut v: web.View<Msg>) {
+    v.a("user?id=$name") { v =>
+        v.class("who")
+        v.text(name)
+    }
+}
+
+priv fn draw_story(s: State, story: Story, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("story")
+        v.h1 { v =>
+            v.a(story.link) { v => v.text(story.title) }
+        }
+        v.p { v =>
+            v.class("meta")
+            if story.can_vote { vote_button(story.voted, "▲ ${story.points}", .VoteStory, mut v) }
+            if !story.site.is_empty() { v.span { v => v.text(story.site) } }
+            if !story.author.is_empty() { user_link(story.author, mut v) }
+            v.span { v => v.text(story.age) }
+        }
+        if story.text is .Some(node) {
+            v.div { v =>
+                v.class("text")
+                draw_text(s.page.doc, node, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_about(s: State, about: Comment, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("story")
+        if !s.context.story.is_empty() {
+            v.p { v =>
+                v.class("meta")
+                v.a(if s.context.thread.is_empty() { s.context.parent } else { s.context.thread }) { v =>
+                    v.text("On: ${s.context.story}")
+                }
+            }
+        }
+        v.p { v =>
+            v.class("head")
+            user_link(about.author, mut v)
+            v.span { v => v.text(about.age) }
+        }
+        if about.body is .Some(node) {
+            v.div { v =>
+                v.class("text")
+                draw_text(s.page.doc, node, mut v)
+            }
+        }
+        if !s.context.parent.is_empty() {
+            v.p { v =>
+                v.class("meta")
+                v.a(s.context.parent) { v => v.text("Go to parent") }
+            }
+        }
+    }
+}
+
+priv fn write_box(s: State, mut v: web.View<Msg>) {
+    if !s.writing {
+        v.button { v =>
+            v.class("write")
+            v.type_attr("button")
+            v.on_click(.Write)
+            v.text(if s.about is .Some(_) { "Write a reply" } else { "Write a comment" })
+        }
+        return
+    }
+    v.form { v =>
+        v.class("writing")
+        v.on_submit(.Post)
+        v.textarea { v =>
+            v.name_attr("text")
+            v.attr("rows", "6")
+            v.aria_label("Your comment")
+        }
+        v.div { v =>
+            v.button { v =>
+                v.class("post")
+                v.type_attr("submit")
+                v.text("Post")
+            }
+            quiet_button("Cancel", .Write, mut v)
+        }
+    }
+}
+
+priv fn draw_comments(s: State, mut v: web.View<Msg>) {
+    let total = s.comments.len()
+    v.div { v =>
+        v.class("count")
+        v.span { v => v.text(if total == 1u64 { "1 comment" } else { "$total comments" }) }
+        if total > 1u64 { quiet_button(if all_folded(s) { "Open all" } else { "Fold all" }, .FoldAll, mut v) }
+    }
+    let at: u64 = 0u64
+    while at < total {
+        draw_comment(s, at, mut v)
+        at = s.comments[at].end
+    }
+    if !s.more.is_empty() {
+        v.a(s.more) { v =>
+            v.class("write")
+            v.text("More comments")
+        }
+    }
+}
+
+priv fn draw_comment(s: State, at: u64, mut v: web.View<Msg>) {
+    let c = s.comments[at]
+    let replies = c.end - at - 1u64
+    let _ = v.open("article")
+    v.key("${c.id}")
+    v.id("${c.id}")
+    v.class(if c.depth == 0u64 { "c top" } else if c.depth > 5u64 { "c deep" } else { "c" })
+    head(s, c, at, replies, mut v)
+    if !c.folded {
+        v.button { v =>
+            v.class("line")
+            v.type_attr("button")
+            v.tabindex("-1")
+            v.aria_label("Fold")
+            v.on_click(.Fold(at))
+        }
+        if c.body is .Some(node) {
+            v.div { v =>
+                v.class(if c.faded || c.author.is_empty() { "text faded" } else { "text" })
+                draw_text(s.page.doc, node, mut v)
+            }
+        }
+        if c.can_vote || !c.reply.is_empty() {
+            v.div { v =>
+                v.class("acts")
+                if c.can_vote { vote_button(c.voted, "▲", .Vote(at), mut v) }
+                if !c.reply.is_empty() { v.a(c.reply) { v => v.text("Reply") } }
+            }
+        }
+        let next = at + 1u64
+        while next < c.end {
+            draw_comment(s, next, mut v)
+            next = s.comments[next].end
+        }
+    }
+    v.close()
+}
+
+/// The line above a comment. The empty space on its right folds the comment too.
+priv fn head(s: State, c: Comment, at: u64, replies: u64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("head")
+        v.id("h${c.id}")
+        if !c.author.is_empty() {
+            user_link(c.author, mut v)
+            if c.newcomer { tag("new", "This account is new", mut v) }
+            if s.story is .Some(story) {
+                if story.author == c.author { tag("OP", "Posted this story", mut v) }
+            }
+        }
+        v.a("item?id=${c.id}") { v =>
+            v.class("age")
+            v.text(c.age)
+        }
+        v.button { v =>
+            v.class("fold")
+            v.type_attr("button")
+            v.aria("expanded", if c.folded { "false" } else { "true" })
+            v.aria_label(if c.folded { "Open" } else { "Fold" })
+            v.on_click(.Fold(at))
+            v.text(if !c.folded { "–" } else if replies == 0u64 { "+" } else if replies == 1u64 { "1 reply +" } else { "$replies replies +" })
+        }
+    }
+}
+
+priv fn tag(label: str, why: str, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class("tag")
+        v.title_attr(why)
+        v.text(label)
+    }
+}
+
+/// A comment's text. Hacker News leaves the first paragraph bare, and people quote with ">".
+pub fn draw_text<M>(d: ext.Doc, node: u64, mut v: web.View<M>) {
+    let kids = d.children(node)
+    let k: u64 = 0u64
+    while k < kids.len() {
+        let tag = d.tag(kids[k])
+        if tag == "pre" {
+            d.draw(kids[k], mut v)
+            k += 1u64
+            continue
+        }
+        if tag == "div" {
+            k += 1u64
+            continue
+        }
+        let parts = if tag == "p" { d.children(kids[k]) } else { loose(d, kids, k) }
+        k += if tag == "p" { 1u64 } else { parts.len() }
+        draw_paragraph(d, parts, mut v)
+    }
+}
+
+/// The bare text and links from `from` on, up to the next paragraph.
+priv fn loose(d: ext.Doc, kids: Vec<u64>, from: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in from..kids.len() {
+        match d.tag(kids[k]) {
+            "p" | "pre" | "div" => break,
+            _ => out.push(kids[k]),
+        }
+    }
+    out
+}
+
+priv fn draw_paragraph<M>(d: ext.Doc, parts: Vec<u64>, mut v: web.View<M>) {
+    if parts.len() == 0u64 { return }
+    // A code block sits inside a paragraph on Hacker News.
+    if d.tag(parts[0]) == "pre" {
+        for k in 0..parts.len() { d.draw(parts[k], mut v) }
+        return
+    }
+    let first = d.text(parts[0]).trim()
+    let quote = d.is_text(parts[0]) && first.starts_with(">")
+    let _ = v.open(if quote { "blockquote" } else { "p" })
+    for k in 0..parts.len() {
+        if quote && k == 0u64 {
+            let from: u64 = 0u64
+            while from < first.len() && (first.byte(from) == '>' || first.byte(from) == ' ') { from += 1u64 }
+            v.text(first[from..first.len()].clone())
+        } else {
+            d.draw(parts[k], mut v)
+        }
+    }
+    v.close()
+}

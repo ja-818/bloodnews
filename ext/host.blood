@@ -1,0 +1,47 @@
+/// Runs an extension's `start`, `on` and `draw` for the browser. `glue.blood` in each extension
+/// calls these; you don't need to.
+namespace ext
+
+/// 0 when `start` found nothing it knows how to draw, so the original page stays.
+pub fn open<State: std.Storable, Msg: std.Storable>(move state: Option<State>) -> u64 {
+    let .Some(it) = state else { return 0u64 }
+    std.hot.box_new(web.IslandHost.new<State, Msg>(move it))
+}
+
+pub fn mount<State: std.Storable, Msg: std.Storable>(handle: u64, draw: fn(State, mut web.View<Msg>) -> (), mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let v = h.begin_view()
+    draw(h.state, mut v)
+    let n = h.mount(move v, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+pub fn event<State: std.Storable, Msg: Copy + std.Storable>(
+    handle: u64,
+    slot: u32,
+    payload: [u8],
+    on: fn(mut State, move Msg, web.Event, mut web.Cmds<Msg>) -> (),
+    draw: fn(State, mut web.View<Msg>) -> (),
+    mut out: [u8],
+) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let .Some((msg, kind)) = h.binding_at(slot) else {
+        let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+        return 0u32
+    }
+    h.cmds.clear()
+    on(mut h.state, move msg, web.Event.text(kind, std.text.from_utf8_lossy(payload)), mut h.cmds)
+    let v = h.begin_view()
+    draw(h.state, mut v)
+    let n = h.commit(move v, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+pub fn flush<State: std.Storable, Msg: std.Storable>(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0u32 }
+    let n = h.flush(mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}

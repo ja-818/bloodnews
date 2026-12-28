@@ -1,0 +1,15 @@
+Hacker News you can actually read, without changing what makes it good.
+
+Stories and comments get a calm page with a comfortable line length, bigger text and a real dark mode. Long discussions become easy to follow:
+
+- Lines show who is answering whom
+- Fold a thread with one click, or fold them all
+- Jump to the next thread
+- Quotes, code and the author's own answers stand out
+- Go to a link and come back to exactly where you were
+
+Voting, commenting and your account work as always, because the original page is still there doing the work. One click brings it back.
+
+It doesn't collect anything and it has no server.
+
+BloodNews is an independent project, built in Blood. It isn't affiliated with Y Combinator or Hacker News.

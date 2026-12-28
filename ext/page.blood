@@ -1,0 +1,32 @@
+/// What an extension starts from: where it is, what it saved last time, and the page itself.
+namespace ext
+
+pub struct Page {
+    pub url: str
+    /// Whether the reader's system is in dark mode.
+    pub dark: bool
+    pub doc: Doc
+    priv kept: web.FormData
+}
+
+/// Reads what `js/page.js` sends: one form-encoded line, then the page's HTML.
+pub fn Page.read(bytes: [u8]) -> Page {
+    let raw = std.text.from_utf8_lossy(bytes)
+    let cut = find_or(raw, "\n", 0u64, raw.len())
+    let kept = web.form_parse(raw[0u64..cut])
+    let html = if cut < raw.len() { raw[(cut + 1u64)..raw.len()].clone() } else { "" }
+    Page {
+        url: kept.get("url") ?? "",
+        dark: (kept.get("dark") ?? "") == "1",
+        doc: Doc.parse(move html),
+        kept: move kept,
+    }
+}
+
+/// A page for tests, as if the extension had just opened on it.
+pub fn Page.of(url: str, move html: str) -> Page {
+    Page { url: url.clone(), dark: false, doc: Doc.parse(move html), kept: web.FormData.new() }
+}
+
+/// What `cmds.storage_set(key, ...)` last saved, or an empty string.
+pub fn Page.saved(p: Page, key: str) -> str { p.kept.get("saved.$key") ?? "" }

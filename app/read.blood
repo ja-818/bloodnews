@@ -1,0 +1,233 @@
+/// Turns Hacker News' own page into a list of stories, or a story and its comments.
+namespace bloodnews
+
+pub struct Comment {
+    pub id: u64
+    pub author: str
+    pub age: str
+    /// Replies are the comments right after this one, up to `end`.
+    pub end: u64
+    pub depth: u64
+    /// Where the text is in the page. Missing for deleted comments.
+    pub body: Option<u64>
+    pub faded: bool
+    pub newcomer: bool
+    pub can_vote: bool
+    pub voted: bool
+    pub reply: str
+    pub folded: bool
+}
+
+pub struct Story {
+    pub id: u64
+    pub title: str
+    pub link: str
+    pub site: str
+    pub author: str
+    pub age: str
+    pub points: str
+    /// How many comments it has. Empty for jobs, which can't have any.
+    pub replies: str
+    pub text: Option<u64>
+    pub can_vote: bool
+    pub voted: bool
+}
+
+/// The comment a page is about, when it's about one comment rather than a story.
+pub struct Context {
+    pub parent: str
+    pub thread: str
+    pub story: str
+}
+
+pub struct State {
+    pub page: ext.Page
+    /// The stories, on a page that lists them. The rest of the state is for a page with comments.
+    pub rows: Vec<Story>
+    pub account: Account
+    pub story: Option<Story>
+    pub about: Option<Comment>
+    pub context: Context
+    pub comments: Vec<Comment>
+    pub more: str
+    pub can_write: bool
+    pub writing: bool
+    pub dark: bool
+}
+
+/// Who is logged in, or an empty name and a link to do so.
+pub struct Account {
+    pub name: str
+    pub link: str
+}
+
+/// Reads the page. `None` when it isn't one we know, such as a poll or "No such item", so Hacker
+/// News' own page stays.
+pub fn start(move page: ext.Page) -> Option<State> {
+    let saved = page.saved("theme")
+    let dark = if saved.is_empty() { page.dark } else { saved == "dark" }
+    let account = read_account(page.doc)
+    let more = link_of(page.doc, ext.ROOT, "a.morelink")
+    let .Some(top) = page.doc.first(ext.ROOT, ".fatitem") else {
+        let rows = read_rows(page.doc)
+        if rows.len() == 0u64 { return .None }
+        return .Some(State {
+            rows: move rows,
+            account: move account,
+            story: .None,
+            about: .None,
+            context: Context { parent: "", thread: "", story: "" },
+            comments: [],
+            more: move more,
+            can_write: false,
+            writing: false,
+            dark,
+            page: move page,
+        })
+    }
+    let .Some(item) = page.doc.first(top, "tr.athing") else { return .None }
+    if page.doc.all(top, "tr.athing").len() > 1u64 { return .None }
+
+    let is_story = page.doc.matches(item, ".submission")
+    let rows = page.doc.all(ext.ROOT, "tr.comtr")
+    let comments: Vec<Comment> = Vec.with_capacity(rows.len())
+    for k in 0..rows.len() {
+        let indent = page.doc.first(rows[k], "td.ind") ?? rows[k]
+        comments.push(read_comment(page.doc, rows[k], number(page.doc.attr(indent, "indent"))))
+    }
+    close_threads(mut comments)
+
+    .Some(State {
+        rows: [],
+        account: move account,
+        story: if is_story { .Some(read_story(page.doc, top, item)) } else { .None },
+        about: if is_story { .None } else { .Some(read_comment(page.doc, item, 0u64)) },
+        context: read_context(page.doc, top),
+        comments: move comments,
+        more: move more,
+        can_write: page.doc.first(top, "textarea[name=text]") is .Some(_),
+        writing: false,
+        dark,
+        page: move page,
+    })
+}
+
+/// Every story on a page that lists them. Each one's title is in one table row, and its points,
+/// author and comments in the next, so there must be as many of one as of the other.
+priv fn read_rows(d: ext.Doc) -> Vec<Story> {
+    let out: Vec<Story> = []
+    let titles = d.all(ext.ROOT, "tr.submission")
+    let facts = d.all(ext.ROOT, "td.subtext")
+    if titles.len() != facts.len() { return out }
+    for k in 0..titles.len() { out.push(read_story(d, facts[k], titles[k])) }
+    out
+}
+
+priv fn read_account(d: ext.Doc) -> Account {
+    if d.first(ext.ROOT, "a#me") is .Some(me) { return Account { name: d.text(me), link: d.attr(me, "href") } }
+    Account { name: "", link: link_of(d, ext.ROOT, "a[href^=login]") }
+}
+
+/// `item` is the row with the title, and `top` is where the points and the author are.
+priv fn read_story(d: ext.Doc, top: u64, item: u64) -> Story {
+    let line = d.first(item, ".titleline") ?? item
+    let id = d.attr(item, "id")
+    let text = d.first(top, ".toptext")
+    Story {
+        id: number(id),
+        title: d.text_of(line, "a"),
+        link: link_of(d, line, "a"),
+        site: d.text_of(line, ".sitestr"),
+        author: d.text_of(top, "a[href^=user?id=]"),
+        age: short_age(d.text_of(top, ".age")),
+        points: first_word(d.text_of(top, ".score")),
+        replies: read_replies(d, top),
+        text: if text is .Some(node) && !d.text(node).trim().is_empty() { text } else { .None },
+        can_vote: d.first(item, "#up_$id") is .Some(_),
+        voted: d.first(top, "#un_$id") is .Some(_),
+    }
+}
+
+/// "56 comments" is 56, and "discuss" is 0. A job has neither.
+priv fn read_replies(d: ext.Doc, top: u64) -> str {
+    let links = d.all(top, "a[href^=item?id=]")
+    if links.len() == 0u64 { return "" }
+    let text = d.text(links[links.len() - 1u64])
+    if text == "discuss" { return "0" }
+    if !text.contains("comment") { return "" }
+    let to: u64 = 0u64
+    while to < text.len() && text.byte(to) >= '0' && text.byte(to) <= '9' { to += 1u64 }
+    text[0u64..to].clone()
+}
+
+priv fn read_comment(d: ext.Doc, row: u64, depth: u64) -> Comment {
+    let id = d.attr(row, "id")
+    let text = d.first(row, ".commtext")
+    let faded = if text is .Some(node) { !d.matches(node, ".c00") } else { false }
+    let author = d.first(row, "a[href^=user?id=]")
+    Comment {
+        id: number(id),
+        author: if author is .Some(a) { d.text(a).trim() } else { "" },
+        age: short_age(d.text_of(row, ".age")),
+        end: 0u64,
+        depth,
+        body: if text is .Some(_) { text } else { d.first(row, ".comment") },
+        faded,
+        newcomer: if author is .Some(a) { d.first(a, "font") is .Some(_) } else { false },
+        can_vote: d.first(row, "#up_$id") is .Some(_),
+        voted: d.first(row, "#un_$id") is .Some(_),
+        reply: link_of(d, row, "a[href^=reply?id=]"),
+        folded: false,
+    }
+}
+
+/// `navs` holds "parent", "context" and "on: story" on a comment's own page.
+priv fn read_context(d: ext.Doc, top: u64) -> Context {
+    let out = Context { parent: "", thread: "", story: "" }
+    let .Some(navs) = d.first(top, ".navs") else { return out }
+    let links = d.all(navs, "a")
+    for k in 0..links.len() {
+        match d.text(links[k]) {
+            "parent" => out.parent = d.attr(links[k], "href"),
+            "context" => out.thread = d.attr(links[k], "href"),
+            _ => {}
+        }
+    }
+    if d.first(top, ".onstory") is .Some(on) {
+        if d.first(on, "a") is .Some(a) { out.story = d.attr(a, "title") }
+    }
+    out
+}
+
+/// Sets where each comment's replies end: at the next comment that isn't deeper.
+pub fn close_threads(mut comments: Vec<Comment>) {
+    let open: Vec<u64> = []
+    for k in 0..comments.len() {
+        while open.len() > 0u64 && comments[open[open.len() - 1u64]].depth >= comments[k].depth {
+            let done = open.pop() ?? 0u64
+            comments[done].end = k
+        }
+        open.push(k)
+    }
+    let total = comments.len()
+    for k in 0..open.len() { comments[open[k]].end = total }
+}
+
+priv fn link_of(d: ext.Doc, node: u64, selector: str) -> str {
+    let .Some(a) = d.first(node, selector) else { return "" }
+    d.attr(a, "href")
+}
+
+priv fn number(s: str) -> u64 { std.num.parse_u64(s) catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 } }
+
+priv fn first_word(s: str) -> str {
+    let parts = s.split(" ")
+    parts[0].clone()
+}
+
+/// "16 hours ago" becomes "16h ago". Older dates, such as "on March 1, 2008", stay as they are.
+pub fn short_age(s: str) -> str {
+    let parts = s.split(" ")
+    if parts.len() != 3u64 || parts[2] != "ago" || parts[1].is_empty() { return s.clone() }
+    "${parts[0]}${parts[1][0..1]} ago"
+}

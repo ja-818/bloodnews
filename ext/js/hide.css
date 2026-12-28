@@ -1,0 +1,2 @@
+/* Loaded before the page draws, so the original never flashes. page.js turns it off if anything fails. */
+html:not([data-ext="off"]) > body { display: none !important; }

@@ -1,0 +1,52 @@
+namespace bloodnews
+
+/// A tiny page with one comment per `(id, depth)`.
+priv fn thread(rows: [(u64, u64)]) -> Option<State> {
+    let html = "<table class=\"fatitem\"><tr class=\"athing submission\" id=\"1\"><td><span class=\"titleline\"><a href=\"https://a.b/\">Title</a></span></td></tr><tr><td><span class=\"score\">7 points</span> <a href=\"user?id=ana\">ana</a> <span class=\"age\">2 days ago</span></td></tr></table>"
+    for (id, depth) in rows {
+        html.push("<tr class=\"athing comtr\" id=\"$id\"><td class=\"ind\" indent=\"$depth\"></td><td><a href=\"user?id=ana\">ana</a><div class=\"commtext c00\">Text $id</div></td></tr>")
+    }
+    start(ext.Page.of("https://news.ycombinator.com/item?id=1", move html))
+}
+
+priv fn text(html: str) -> str {
+    let d = ext.Doc.parse(html.clone())
+    let v = web.View.new<web.NoMsg>()
+    draw_text(d, d.first(ext.ROOT, "div") ?? ext.ROOT, mut v)
+    v.render_html(.Static)
+}
+
+test "replies end where the next comment isn't deeper" {
+    let .Some(s) = thread([(10, 0), (11, 1), (12, 2), (13, 1), (14, 0), (15, 3), (16, 0)]) else { assert false; return }
+    assert s.comments[0].end == 4u64
+    assert s.comments[1].end == 3u64
+    assert s.comments[2].end == 3u64
+    assert s.comments[3].end == 4u64
+    assert s.comments[4].end == 6u64
+    assert s.comments[6].end == 7u64
+}
+
+test "reads the story" {
+    let .Some(s) = thread([]) else { assert false; return }
+    let .Some(story) = s.story else { assert false; return }
+    assert story.title == "Title"
+    assert story.points == "7"
+    assert story.age == "2d ago"
+    assert !story.can_vote
+    assert s.about is .None
+    assert !s.can_write
+}
+
+test "short ages" {
+    assert short_age("16 hours ago") == "16h ago"
+    assert short_age("1 minute ago") == "1m ago"
+    assert short_age("on March 1, 2008") == "on March 1, 2008"
+    assert short_age("") == ""
+}
+
+test "paragraphs, quotes and code" {
+    assert text("<div>one <i>two</i><p>three</p></div>") == "<p>one <i>two</i></p><p>three</p>"
+    assert text("<div>&gt;&gt; old words<p>mine</p></div>") == "<blockquote>old words</blockquote><p>mine</p>"
+    assert text("<div><p><pre><code>a  b</code></pre></p></div>").contains("<pre><code>a  b</code></pre>")
+    assert text("<div></div>") == ""
+}

@@ -1,0 +1,67 @@
+namespace ext
+
+priv fn sample() -> Doc {
+    Doc.parse("<!DOCTYPE html><html><head><style>p > a{}</style><script>if (a < b) \"</p>\"</script></head><body id=\"top\"><!-- <p> --><div class=\"row big\" data-n=\"a > b\"><a href=\"user?id=ana&amp;x=1\">ana</a><br><img src=\"s.gif\">Tom &amp; Jerry &lt;3</div><div class=\"rowing\"><p>one<p>two</p></p></div></body></html>")
+}
+
+test "finds elements by tag, class, id and attribute" {
+    let d = sample()
+    assert d.all(ROOT, "div").len() == 2u64
+    assert d.all(ROOT, ".row").len() == 1u64
+    assert d.all(ROOT, "div.row.big").len() == 1u64
+    assert d.first(ROOT, "#top") is .Some(_)
+    assert d.first(ROOT, "a[href^=user?id=]") is .Some(_)
+    assert d.first(ROOT, "a[href^=item?id=]") is .None
+    assert d.first(ROOT, "span") is .None
+    assert d.first(ROOT, "[src=s.gif]") is .Some(_)
+}
+
+test "reads text and attributes as the reader sees them" {
+    let d = sample()
+    let .Some(row) = d.first(ROOT, ".row") else { assert false; return }
+    assert d.text(row) == "anaTom & Jerry <3"
+    assert d.attr(row, "data-n") == "a > b"
+    assert d.attr(row, "missing") == ""
+    let .Some(a) = d.first(row, "a") else { assert false; return }
+    assert d.attr(a, "href") == "user?id=ana&x=1"
+    assert d.children(row).len() == 4u64
+}
+
+test "scripts, styles and comments are not page text" {
+    let d = sample()
+    assert !d.text(ROOT).contains("if (a")
+    assert !d.text(ROOT).contains("a{}")
+    assert d.all(ROOT, "p").len() == 2u64
+}
+
+test "half a page is still readable" {
+    let d = Doc.parse("<div class=\"a\"><p>hi</div></section><b>there")
+    assert d.text(ROOT) == "hithere"
+    let .Some(a) = d.first(ROOT, ".a") else { assert false; return }
+    assert d.text(a) == "hi"
+    assert Doc.parse("").all(ROOT, "p").len() == 0u64
+    assert Doc.parse("<").text(ROOT) == "<"
+    assert Doc.parse("a < b <p class=").all(ROOT, "p").len() == 1u64
+}
+
+test "draws formatting and safe links, and nothing else" {
+    let d = Doc.parse("<div onclick=\"steal()\"><i>hi</i><script>steal()</script><a href=\"javascript:steal()\">bad</a><a href=\"https://a.b/?x=1&amp;y=2\" onclick=\"steal()\">good</a><img src=\"x\" onerror=\"steal()\"></div>")
+    let v = web.View.new<web.NoMsg>()
+    d.draw(ROOT, mut v)
+    let html = v.render_html(.Static)
+    assert html.contains("<i>hi</i>")
+    assert html.contains("good</a>")
+    assert html.contains("bad")
+    assert !html.contains("steal")
+    assert !html.contains("img")
+}
+
+test "opens with what was saved" {
+    let raw = "url=https%3A%2F%2Fa.b%2Fx&dark=1&saved.theme=light\n<p>hi\nthere</p>"
+    let p = Page.read(std.bytes.of_str(raw))
+    assert p.url == "https://a.b/x"
+    assert p.dark
+    assert p.saved("theme") == "light"
+    assert p.saved("other") == ""
+    assert p.doc.text(ROOT) == "hi\nthere"
+}

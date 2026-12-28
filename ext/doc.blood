@@ -1,0 +1,318 @@
+/// A small reader for the page the extension runs on. The browser has already parsed the page and
+/// hands over its own tidy serialization, so this only has to read well-formed HTML.
+namespace ext
+
+/// The whole document, for `Doc.all` and `Doc.first`.
+pub const ROOT: u64 = 0u64
+
+/// Offsets into `Doc.html`. A node's descendants are the nodes from its own index + 1 up to `end`.
+@derive(Copy)
+priv struct Node {
+    is_text: bool
+    lo: u64
+    hi: u64
+    attr_hi: u64
+    parent: u64
+    end: u64
+}
+
+pub struct Doc {
+    priv html: str
+    priv nodes: Vec<Node>
+}
+
+priv fn is_void(tag: str) -> bool {
+    match tag {
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "input" | "link" | "meta" | "source" | "track" | "wbr" => true,
+        _ => false,
+    }
+}
+
+/// Elements whose text is code, not page text, and is written out unescaped.
+priv fn is_raw(tag: str) -> bool {
+    match tag { "script" | "style" | "noscript" | "iframe" => true, _ => false }
+}
+
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+priv fn find_or(s: str, needle: str, from: u64, otherwise: u64) -> u64 {
+    std.text.find_from(s, needle, from) catch { NotFound => otherwise }
+}
+
+/// Whether markup starts at `i`, rather than text with a stray `<` in it.
+priv fn starts_tag(s: str, i: u64) -> bool {
+    if s.byte(i) != '<' || i + 1u64 >= s.len() { return false }
+    let b = s.byte(i + 1u64)
+    b == '/' || b == '!' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+/// The `>` that closes the tag starting at `from`, skipping any inside quotes.
+priv fn tag_end(s: str, from: u64) -> u64 {
+    let i = from
+    let quote: u8 = 0u8
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0u8 {
+            if b == quote { quote = 0u8 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '>' {
+            return i
+        }
+        i += 1u64
+    }
+    s.len()
+}
+
+pub fn Doc.parse(move html: str) -> Doc {
+    let n = html.len()
+    let nodes: Vec<Node> = [Node { is_text: false, lo: 0u64, hi: 0u64, attr_hi: 0u64, parent: 0u64, end: 0u64 }]
+    let open: Vec<u64> = [0u64]
+    let i: u64 = 0u64
+    while i < n {
+        let parent = open[open.len() - 1u64]
+        if !starts_tag(html, i) {
+            let to = find_or(html, "<", i + 1u64, n)
+            nodes.push(Node { is_text: true, lo: i, hi: to, attr_hi: to, parent, end: nodes.len() + 1u64 })
+            i = to
+            continue
+        }
+        if std.text.matches_at(html, i, "<!--") {
+            i = find_or(html, "-->", i + 4u64, n) + 3u64
+            continue
+        }
+        if std.text.matches_at(html, i, "<!") {
+            i = tag_end(html, i) + 1u64
+            continue
+        }
+        let closing = std.text.matches_at(html, i, "</")
+        let lo = if closing { i + 2u64 } else { i + 1u64 }
+        let hi = lo
+        while hi < n && !is_space(html.byte(hi)) && html.byte(hi) != '>' && html.byte(hi) != '/' { hi += 1u64 }
+        let gt = tag_end(html, hi)
+        i = gt + 1u64
+        if closing {
+            let name = html[lo..hi].clone()
+            let at = open.len() - 1u64
+            while at > 0u64 && html[nodes[open[at]].lo..nodes[open[at]].hi] != name { at -= 1u64 }
+            if at > 0u64 {
+                while open.len() > at {
+                    let last = open.pop() catch { NotFound => 0u64 }
+                    nodes[last].end = nodes.len()
+                }
+            }
+            continue
+        }
+        let me = nodes.len()
+        nodes.push(Node { is_text: false, lo, hi, attr_hi: std.num.min(gt, n), parent, end: me + 1u64 })
+        let name = html[lo..hi].clone()
+        if is_void(name) { continue }
+        if is_raw(name) {
+            i = tag_end(html, find_or(html, "</$name", i, n)) + 1u64
+            continue
+        }
+        open.push(me)
+    }
+    let total = nodes.len()
+    for k in 0..open.len() { nodes[open[k]].end = total }
+    Doc { html: move html, nodes: move nodes }
+}
+
+pub fn Doc.is_text(d: Doc, node: u64) -> bool { d.nodes[node].is_text }
+
+/// The element's name, such as `a`. Empty for text.
+pub fn Doc.tag(d: Doc, node: u64) -> str {
+    let it = d.nodes[node]
+    if it.is_text { "" } else { d.html[it.lo..it.hi].clone() }
+}
+
+/// The nodes directly inside `node`, text included.
+pub fn Doc.children(d: Doc, node: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let k = node + 1u64
+    while k < d.nodes[node].end {
+        out.push(k)
+        k = d.nodes[k].end
+    }
+    out
+}
+
+/// Where the value of `name` starts and ends, or `None` when the element doesn't have it.
+priv fn Doc.attr_at(d: Doc, node: u64, name: str) -> Option<(u64, u64)> {
+    let it = d.nodes[node]
+    if it.is_text { return .None }
+    let i = it.hi
+    while i < it.attr_hi {
+        while i < it.attr_hi && (is_space(d.html.byte(i)) || d.html.byte(i) == '/') { i += 1u64 }
+        let key = i
+        while i < it.attr_hi && !is_space(d.html.byte(i)) && d.html.byte(i) != '=' && d.html.byte(i) != '/' { i += 1u64 }
+        let key_end = i
+        if key_end == key { i += 1u64; continue }
+        let lo = i
+        let hi = i
+        if i < it.attr_hi && d.html.byte(i) == '=' {
+            i += 1u64
+            let q = if i < it.attr_hi { d.html.byte(i) } else { ' ' }
+            if q == '"' || q == '\'' {
+                i += 1u64
+                lo = i
+                while i < it.attr_hi && d.html.byte(i) != q { i += 1u64 }
+                hi = i
+                i += 1u64
+            } else {
+                lo = i
+                while i < it.attr_hi && !is_space(d.html.byte(i)) { i += 1u64 }
+                hi = i
+            }
+        }
+        if key_end - key == name.len() && std.text.matches_at(d.html, key, name) { return .Some((lo, hi)) }
+    }
+    .None
+}
+
+/// Appends `html[lo..hi]` with the five escapes a browser writes turned back into characters.
+priv fn Doc.unescape(d: Doc, lo: u64, hi: u64, mut out: str) {
+    let from = lo
+    while from < hi {
+        let amp = std.num.min(find_or(d.html, "&", from, hi), hi)
+        out.push(d.html[from..amp])
+        if amp >= hi { return }
+        let (text, len) = if std.text.matches_at(d.html, amp, "&amp;") { ("&", 5u64) }
+            else if std.text.matches_at(d.html, amp, "&lt;") { ("<", 4u64) }
+            else if std.text.matches_at(d.html, amp, "&gt;") { (">", 4u64) }
+            else if std.text.matches_at(d.html, amp, "&quot;") { ("\"", 6u64) }
+            else if std.text.matches_at(d.html, amp, "&nbsp;") { (" ", 6u64) }
+            else { ("&", 1u64) }
+        out.push(text)
+        from = amp + len
+    }
+}
+
+/// The attribute's value, or an empty string when the element doesn't have it.
+pub fn Doc.attr(d: Doc, node: u64, name: str) -> str {
+    let out = ""
+    if d.attr_at(node, name) is .Some((lo, hi)) { d.unescape(lo, hi, mut out) }
+    out
+}
+
+/// All the text inside `node`, as the reader sees it.
+pub fn Doc.text(d: Doc, node: u64) -> str {
+    let out = ""
+    for k in node..d.nodes[node].end {
+        let it = d.nodes[k]
+        if it.is_text { d.unescape(it.lo, it.hi, mut out) }
+    }
+    out
+}
+
+/// The text of the first match inside `node`, trimmed. Empty when nothing matches.
+pub fn Doc.text_of(d: Doc, node: u64, selector: str) -> str {
+    let .Some(hit) = d.first(node, selector) else { return "" }
+    d.text(hit).trim()
+}
+
+/// The part of CSS selectors that finds one element: `a`, `#id`, `.a.b`, `tr.row`, `[name]`,
+/// `[name=value]` and `[name^=start]`, in any mix. No spaces, commas or `>`: call `first` again
+/// inside what you found instead.
+priv struct Selector {
+    tag: str
+    tests: Vec<AttrTest>
+    classes: Vec<str>
+}
+
+priv struct AttrTest {
+    name: str
+    value: str
+    how: u8
+}
+
+priv const HAS: u8 = 0u8
+priv const IS: u8 = 1u8
+priv const STARTS: u8 = 2u8
+
+priv fn Selector.parse(s: str) -> Selector {
+    let out = Selector { tag: "", tests: [], classes: [] }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '[' {
+            let to = find_or(s, "]", i, s.len())
+            let inner = s[(i + 1u64)..to].clone()
+            let eq = find_or(inner, "=", 0u64, inner.len())
+            let starts = eq > 0u64 && eq < inner.len() && inner.byte(eq - 1u64) == '^'
+            let name_end = if starts { eq - 1u64 } else { eq }
+            let value = if eq < inner.len() { inner[(eq + 1u64)..inner.len()].clone() } else { "" }
+            out.tests.push(AttrTest {
+                name: inner[0u64..name_end].clone(),
+                value: value.replace("\"", ""),
+                how: if starts { STARTS } else if eq < inner.len() { IS } else { HAS },
+            })
+            i = to + 1u64
+            continue
+        }
+        let from = if b == '.' || b == '#' { i + 1u64 } else { i }
+        let to = from
+        while to < s.len() && s.byte(to) != '.' && s.byte(to) != '#' && s.byte(to) != '[' { to += 1u64 }
+        let name = s[from..to].clone()
+        if b == '.' { out.classes.push(move name) }
+        else if b == '#' { out.tests.push(AttrTest { name: "id", value: move name, how: IS }) }
+        else { out.tag = move name }
+        i = std.num.max(to, i + 1u64)
+    }
+    out
+}
+
+/// Whether the space-separated list at `lo..hi` has `word` in it.
+priv fn Doc.has_word(d: Doc, lo: u64, hi: u64, word: str) -> bool {
+    let i = lo
+    while i < hi {
+        while i < hi && is_space(d.html.byte(i)) { i += 1u64 }
+        let from = i
+        while i < hi && !is_space(d.html.byte(i)) { i += 1u64 }
+        if i - from == word.len() && i > from && std.text.matches_at(d.html, from, word) { return true }
+    }
+    false
+}
+
+priv fn Doc.passes(d: Doc, node: u64, sel: Selector) -> bool {
+    let it = d.nodes[node]
+    if it.is_text || it.hi == it.lo { return false }
+    if !sel.tag.is_empty() && (it.hi - it.lo != sel.tag.len() || !std.text.matches_at(d.html, it.lo, sel.tag)) { return false }
+    if sel.classes.len() > 0u64 {
+        let .Some((lo, hi)) = d.attr_at(node, "class") else { return false }
+        for k in 0..sel.classes.len() {
+            if !d.has_word(lo, hi, sel.classes[k]) { return false }
+        }
+    }
+    for k in 0..sel.tests.len() {
+        let want = sel.tests[k].how
+        if d.attr_at(node, sel.tests[k].name) is .None { return false }
+        if want == HAS { continue }
+        let got = d.attr(node, sel.tests[k].name)
+        let ok = if want == IS { got == sel.tests[k].value } else { got.starts_with(sel.tests[k].value) }
+        if !ok { return false }
+    }
+    true
+}
+
+/// Whether `node` itself matches.
+pub fn Doc.matches(d: Doc, node: u64, selector: str) -> bool { d.passes(node, Selector.parse(selector)) }
+
+/// Every match inside `node`, in page order.
+pub fn Doc.all(d: Doc, node: u64, selector: str) -> Vec<u64> {
+    let sel = Selector.parse(selector)
+    let out: Vec<u64> = []
+    for k in (node + 1u64)..d.nodes[node].end {
+        if d.passes(k, sel) { out.push(k) }
+    }
+    out
+}
+
+/// The first match inside `node`.
+pub fn Doc.first(d: Doc, node: u64, selector: str) -> Option<u64> {
+    let sel = Selector.parse(selector)
+    for k in (node + 1u64)..d.nodes[node].end {
+        if d.passes(k, sel) { return .Some(k) }
+    }
+    .None
+}

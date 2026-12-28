@@ -1,0 +1,35 @@
+/// Draws a piece of the original page inside your own UI. Only text formatting and safe links come
+/// through: no scripts, styles, classes, images or event handlers.
+namespace ext
+
+pub fn Doc.draw<Msg>(d: Doc, node: u64, mut v: web.View<Msg>) {
+    if d.is_text(node) {
+        v.text(d.text(node))
+        return
+    }
+    let tag = d.tag(node)
+    match tag {
+        "a" => {
+            let href = d.attr(node, "href")
+            if !web.is_safe_url(href) { return d.draw_inside(node, mut v) }
+            let _ = v.open("a")
+            v.href(href)
+            v.rel("nofollow noopener")
+            d.draw_inside(node, mut v)
+            v.close()
+        }
+        "br" => v.br(),
+        "p" | "i" | "em" | "b" | "strong" | "u" | "s" | "code" | "pre" | "blockquote" | "ul" | "ol" | "li" | "sup" | "sub" => {
+            let _ = v.open(tag)
+            d.draw_inside(node, mut v)
+            v.close()
+        }
+        _ => d.draw_inside(node, mut v),
+    }
+}
+
+/// The same, for everything inside `node` but not `node` itself.
+pub fn Doc.draw_inside<Msg>(d: Doc, node: u64, mut v: web.View<Msg>) {
+    let kids = d.children(node)
+    for k in 0..kids.len() { d.draw(kids[k], mut v) }
+}

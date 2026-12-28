@@ -1,0 +1,70 @@
+/// What the reader can do, and what happens when they do it.
+namespace bloodnews
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    Fold(u64)
+    FoldAll
+    Vote(u64)
+    VoteStory
+    VoteRow(u64)
+    Write
+    Post
+    Next
+    Theme
+    Original
+}
+
+/// Whether every top comment is folded, so the button should open them instead.
+pub fn all_folded(s: State) -> bool {
+    for k in 0..s.comments.len() {
+        if s.comments[k].depth == 0u64 && !s.comments[k].folded { return false }
+    }
+    true
+}
+
+pub fn on(mut s: State, move msg: Msg, ev: web.Event, mut cmds: web.Cmds<Msg>) {
+    match msg {
+        .Fold(at) => {
+            s.comments[at].folded = !s.comments[at].folded
+            // Folding from far down a long thread would leave you in the middle of another one.
+            cmds.scroll_to_sel("#h${s.comments[at].id}", false)
+        }
+        .FoldAll => {
+            let fold = !all_folded(s)
+            for k in 0..s.comments.len() {
+                if s.comments[k].depth == 0u64 { s.comments[k].folded = fold }
+            }
+        }
+        .Vote(at) => {
+            let id = s.comments[at].id
+            ext.click(mut cmds, if s.comments[at].voted { "[id='un_$id']" } else { "[id='up_$id']" })
+            s.comments[at].voted = !s.comments[at].voted
+        }
+        .VoteStory => {
+            let .Some(story) = std.mem.replace(mut s.story, .None) else { return }
+            ext.click(mut cmds, if story.voted { "[id='un_${story.id}']" } else { "[id='up_${story.id}']" })
+            story.voted = !story.voted
+            s.story = .Some(move story)
+        }
+        .VoteRow(at) => {
+            let id = s.rows[at].id
+            ext.click(mut cmds, if s.rows[at].voted { "[id='un_$id']" } else { "[id='up_$id']" })
+            s.rows[at].voted = !s.rows[at].voted
+        }
+        .Write => {
+            s.writing = !s.writing
+            if s.writing { cmds.focus_sel("textarea") }
+        }
+        .Post => {
+            let text = (web.form_parse(ev.value).get("text") ?? "").trim()
+            if !text.is_empty() { ext.submit(mut cmds, ".fatitem form", "text", text) }
+        }
+        .Next => ext.scroll_next(mut cmds, ".top"),
+        .Theme => {
+            s.dark = !s.dark
+            cmds.storage_set("theme", if s.dark { "dark" } else { "light" })
+        }
+        .Original => ext.show_original(mut cmds),
+    }
+}

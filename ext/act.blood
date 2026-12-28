@@ -1,0 +1,18 @@
+/// Things to do from `on`, next to blood-web's own `cmds.storage_set`, `cmds.scroll_to_sel` and
+/// `cmds.focus_sel`. Selectors here are full CSS and look at the original page, which is still
+/// there, hidden: its own code and the reader's login do the work.
+namespace ext
+
+/// Clicks something on the original page.
+pub fn click<Msg>(mut cmds: web.Cmds<Msg>, selector: str) { cmds.port("ext", "click\n$selector") }
+
+/// Fills one field of a form on the original page and sends the form.
+pub fn submit<Msg>(mut cmds: web.Cmds<Msg>, form: str, field: str, value: str) {
+    cmds.port("ext", "submit\n$form\n$field\n$value")
+}
+
+/// Scrolls to the next element of your UI that matches and starts below the top of the screen.
+pub fn scroll_next<Msg>(mut cmds: web.Cmds<Msg>, selector: str) { cmds.port("ext", "next\n$selector") }
+
+/// Takes your UI away and shows the original page, until the reader reloads.
+pub fn show_original<Msg>(mut cmds: web.Cmds<Msg>) { cmds.port("ext", "original") }

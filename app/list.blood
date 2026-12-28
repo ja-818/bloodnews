@@ -1,0 +1,112 @@
+/// The front page, and every other page that lists stories.
+namespace bloodnews
+
+/// The last part of the address, which says which list this is. The front page has none.
+pub fn place(url: str) -> str {
+    let from = std.text.find(url, "://") catch { NotFound => { return "" } }
+    let slash = std.text.find_from(url, "/", from + 3u64) catch { NotFound => { return "" } }
+    let to = slash + 1u64
+    while to < url.len() && url.byte(to) != '?' && url.byte(to) != '#' { to += 1u64 }
+    let name = url[(slash + 1u64)..to].clone()
+    if name == "news" { "" } else { name }
+}
+
+pub fn draw_list(s: State, mut v: web.View<Msg>) {
+    let here = place(s.page.url)
+    v.nav { v =>
+        v.class("tabs")
+        tab("Top", "news", here.is_empty(), mut v)
+        tab("New", "newest", here == "newest", mut v)
+        tab("Past", "front", here == "front", mut v)
+        tab("Ask", "ask", here == "ask", mut v)
+        tab("Show", "show", here == "show" || here == "shownew", mut v)
+        tab("Jobs", "jobs", here == "jobs", mut v)
+    }
+    v.main_el { v =>
+        if here == "from" || here == "submitted" {
+            v.h1 { v => v.text(s.page.doc.text_of(ext.ROOT, "title").replace(" | Hacker News", "")) }
+        }
+        draw_intro(s.page.doc, mut v)
+        for at in 0..s.rows.len() { draw_row(s.rows[at], at, mut v) }
+        if !s.more.is_empty() {
+            v.a(s.more) { v =>
+                v.class("write")
+                v.text("More stories")
+            }
+        }
+    }
+    v.footer { v =>
+        v.class("bar foot")
+        quiet_link("Submit", "submit", mut v)
+        quiet_link("New comments", "newcomments", mut v)
+        quiet_link("Search", "https://hn.algolia.com/", mut v)
+        quiet_link("Guidelines", "newsguidelines.html", mut v)
+        quiet_link("FAQ", "newsfaq.html", mut v)
+    }
+}
+
+priv fn tab(label: str, href: str, here: bool, mut v: web.View<Msg>) {
+    v.a(href) { v =>
+        if here { v.aria("current", "page") }
+        v.text(label)
+    }
+}
+
+priv fn quiet_link(label: str, href: str, mut v: web.View<Msg>) {
+    v.a(href) { v =>
+        v.class("quiet")
+        v.text(label)
+    }
+}
+
+/// The line some lists start with: the day on "Past" and the ways out of it, or the Show HN rules.
+priv fn draw_intro(d: ext.Doc, mut v: web.View<Msg>) {
+    let .Some(box) = d.first(ext.ROOT, "#bigbox") else { return }
+    let .Some(intro) = d.first(box, "div") else { return }
+    // Without an intro, the first box is a vote arrow.
+    if d.matches(intro, ".votearrow") { return }
+    let parts = d.children(intro)
+    v.p { v =>
+        v.class("intro")
+        for k in 0..parts.len() {
+            if d.tag(parts[k]) == "div" { v.text(". ") }
+            d.draw(parts[k], mut v)
+        }
+    }
+}
+
+priv fn draw_row(story: Story, at: u64, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("row")
+        v.h2 { v =>
+            v.a(story.link) { v => v.text(story.title) }
+        }
+        v.p { v =>
+            v.class("meta")
+            if story.can_vote {
+                vote_button(story.voted, if story.points.is_empty() { "▲" } else { "▲ ${story.points}" }, .VoteRow(at), mut v)
+            } else if !story.points.is_empty() {
+                v.span { v => v.text("${story.points} points") }
+            }
+            if !story.replies.is_empty() {
+                v.a("item?id=${story.id}") { v =>
+                    v.class("talk")
+                    v.text(if story.replies == "0" { "Discuss" } else if story.replies == "1" { "1 comment" } else { "${story.replies} comments" })
+                }
+            }
+            if !story.site.is_empty() {
+                v.a("from?site=${story.site}") { v =>
+                    v.class("site")
+                    v.text(story.site)
+                }
+            }
+            if !story.author.is_empty() {
+                v.a("user?id=${story.author}") { v =>
+                    v.class("by")
+                    v.text(story.author)
+                }
+            }
+            v.span { v => v.text(story.age) }
+        }
+    }
+}

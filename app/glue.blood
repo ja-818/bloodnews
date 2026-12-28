@@ -1,0 +1,26 @@
+/// The functions the browser calls. Same in every extension: nothing to change here.
+namespace bloodnews
+
+@export("bw_open")
+pub fn bw_open(page: [u8]) -> u64 { ext.open<State, Msg>(start(ext.Page.read(page))) }
+
+@export("bw_mount")
+pub fn bw_mount(app: u64, mut out: [u8]) -> u32 { ext.mount<State, Msg>(app, draw, mut out) }
+
+@export("bw_event")
+pub fn bw_event(app: u64, slot: u32, payload: [u8], mut out: [u8]) -> u32 {
+    ext.event<State, Msg>(app, slot, payload, on, draw, mut out)
+}
+
+@export("bw_flush")
+pub fn bw_flush(app: u64, mut out: [u8]) -> u32 { ext.flush<State, Msg>(app, mut out) }
+
+/// Keeps the four above in the build. The browser never calls it.
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag != 0u32 { return flag }
+    let bytes: [u8; 1] = [0u8]
+    let out: [u8; 64] = [0u8; 64]
+    let app = bw_open(bytes)
+    bw_mount(app, mut out) + bw_event(app, 0u32, bytes, mut out) + bw_flush(app, mut out)
+}
