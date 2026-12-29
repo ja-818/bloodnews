@@ -39,8 +39,8 @@ await shot("1-stories");
 await b.visit(ITEM);
 await shot("2-comments");
 await b.page.evaluate(() => scrollTo(0, 420));
-await b.ui(".bar .quiet", { hasText: "Dark" }).evaluate((el) => el.click());
-await b.ui(".page.dark").waitFor();
+await b.ui(".themes .dark").evaluate((el) => el.click());
+await b.page.waitForFunction(() => document.querySelector("ext-ui").dataset.theme === "dark");
 await b.page.waitForTimeout(300); // The lines fade to their new color.
 await shot("3-dark");
 await b.close();

@@ -1,0 +1,152 @@
+/// People, the pages Hacker News wrote itself, and the text in all of them.
+namespace bloodnews
+
+/// The same on every page about one person, so you can go around them.
+pub fn owner_bar(s: State, mut v: web.View<Msg>) {
+    let id = s.owner
+    let remarks = !asked_for(s.page.url, "comments").is_empty()
+    v.h1 { v => link(id, "user?id=$id", mut v) }
+    v.nav { v =>
+        v.class("tabs")
+        tab("About", "user?id=$id", s.here == "user", mut v)
+        tab("Stories", "submitted?id=$id", s.here == "submitted", mut v)
+        tab("Comments", "threads?id=$id", s.here == "threads", mut v)
+        tab("Favorites", "favorites?id=$id", s.here == "favorites" && !remarks, mut v)
+        tab("Favorite comments", "favorites?id=$id&comments=t", s.here == "favorites" && remarks, mut v)
+    }
+}
+
+pub fn draw_person(s: State, mut v: web.View<Msg>) {
+    let .Some(person) = s.person else { return }
+    owner_bar(s, mut v)
+    v.div { v =>
+        v.class("meta")
+        fact("${person.karma} karma", mut v)
+        fact("Joined ${person.joined}", mut v)
+        if person.mine {
+            fact_link("Upvoted", "upvoted?id=${person.name}", mut v)
+            fact_link("Hidden", "hidden", mut v)
+            fact_link("Settings", "user?id=${person.name}&settings=1", mut v)
+        }
+    }
+    if person.about is .Some(node) { draw_body(s.page.doc, node, "text", mut v) }
+}
+
+/// Hacker News' list of lists, with what's in each, and its leaders: a number, a name and their karma.
+pub fn draw_lists(s: State, mut v: web.View<Msg>) {
+    let d = s.page.doc
+    page_title(d, mut v)
+    v.dl { v =>
+        let rows = d.all(d.first(ext.ROOT, "#bigbox") ?? ext.ROOT, "tr")
+        for k in 0..rows.len() {
+            let cells = d.all(rows[k], "td")
+            let n = cells.len()
+            if n < 2u64 || d.first(cells[n - 2u64], "a") is .None { continue }
+            v.dt { v =>
+                if n == 3u64 { v.text("${d.text(cells[0])} ") }
+                d.draw_inside(cells[n - 2u64], mut v)
+            }
+            v.dd { v => d.draw_inside(cells[n - 1u64], mut v) }
+        }
+    }
+}
+
+/// The guidelines and the like. Their titles are paragraphs in bold.
+pub fn draw_reading(s: State, mut v: web.View<Msg>) {
+    let d = s.page.doc
+    let cells = d.all(ext.ROOT, "td")
+    // The one about formatting has the usual bar on top, and its title there.
+    let titled = s.here == "formatdoc"
+    let kids = d.children(cells[if titled { cells.len() - 1u64 } else { 0u64 }])
+    if titled { page_title(d, mut v) }
+    v.div { v =>
+        v.class("text reading")
+        let k: u64 = 0u64
+        while k < kids.len() {
+            let tag = d.tag(kids[k])
+            if tag == "table" { break }
+            let bold: Option<u64> = if tag == "b" { .Some(kids[k]) } else { only_bold(d, kids[k]) }
+            if bold is .Some(node) {
+                let _ = v.open(if titled { "h2" } else { "h1" })
+                d.draw_inside(node, mut v)
+                v.close()
+                titled = true
+                k += 1u64
+            } else if tag is "p" | "ul" | "ol" | "pre" {
+                if !d.text(kids[k]).trim().is_empty() { d.draw(kids[k], mut v) }
+                k += 1u64
+            } else if tag == "br" || d.text(kids[k]).trim().is_empty() {
+                k += 1u64
+            } else {
+                let parts = loose(d, kids, k)
+                k += parts.len()
+                draw_paragraph(d, parts, mut v)
+            }
+        }
+    }
+}
+
+/// The bold text a paragraph is made of, when there's nothing else in it.
+priv fn only_bold(d: ext.Doc, node: u64) -> Option<u64> {
+    if d.tag(node) != "p" { return .None }
+    let bold = d.first(node, "b")
+    if bold is .Some(b) {
+        if d.text(b).trim() == d.text(node).trim() { return bold }
+    }
+    .None
+}
+
+/// A comment's text. Hacker News leaves the first paragraph bare, and people quote with ">".
+pub fn draw_text<M>(d: ext.Doc, node: u64, mut v: web.View<M>) {
+    let kids = d.children(node)
+    let k: u64 = 0u64
+    while k < kids.len() {
+        let tag = d.tag(kids[k])
+        if tag == "pre" {
+            d.draw(kids[k], mut v)
+            k += 1u64
+            continue
+        }
+        if tag == "div" {
+            k += 1u64
+            continue
+        }
+        let parts = if tag == "p" { d.children(kids[k]) } else { loose(d, kids, k) }
+        k += if tag == "p" { 1u64 } else { parts.len() }
+        draw_paragraph(d, parts, mut v)
+    }
+}
+
+/// The bare text and links from `from` on, up to the next paragraph.
+priv fn loose(d: ext.Doc, kids: Vec<u64>, from: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for k in from..kids.len() {
+        match d.tag(kids[k]) {
+            "p" | "pre" | "div" | "ul" | "ol" | "table" => break,
+            _ => out.push(kids[k]),
+        }
+    }
+    out
+}
+
+priv fn draw_paragraph<M>(d: ext.Doc, parts: Vec<u64>, mut v: web.View<M>) {
+    if parts.len() == 0u64 { return }
+    // A code block sits inside a paragraph on Hacker News.
+    if d.tag(parts[0]) == "pre" {
+        for k in 0..parts.len() { d.draw(parts[k], mut v) }
+        return
+    }
+    let first = d.text(parts[0]).trim()
+    let quote = d.is_text(parts[0]) && first.starts_with(">")
+    let _ = v.open(if quote { "blockquote" } else { "p" })
+    for k in 0..parts.len() {
+        if quote && k == 0u64 {
+            let from: u64 = 0u64
+            while from < first.len() && (first.byte(from) == '>' || first.byte(from) == ' ') { from += 1u64 }
+            v.text(first[from..first.len()].clone())
+        } else {
+            d.draw(parts[k], mut v)
+        }
+    }
+    v.close()
+}

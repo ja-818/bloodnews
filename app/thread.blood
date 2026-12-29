@@ -1,0 +1,231 @@
+/// A story or a comment and what people answered, and the lists of comments.
+namespace bloodnews
+
+pub fn draw_thread(s: State, mut v: web.View<Msg>) {
+    if s.story is .Some(story) { draw_story(s, story, mut v) }
+    if s.about is .Some(about) { draw_about(s, about, mut v) }
+    if s.choices.len() > 0u64 { draw_choices(s.choices, mut v) }
+    if s.can_write { write_box(s, mut v) }
+    draw_answers(s, mut v)
+    if s.comments.len() > 0u64 && s.comments[0].end < s.comments.len() {
+        v.button { v =>
+            v.class("next")
+            v.type_attr("button")
+            v.on_click(.Next)
+            v.span { v => v.text("Next thread") }
+            v.svg("0 0 12 12") { v => v.svg_path("M6 1.5v9M2 6.7l4 3.8 4-3.8") }
+        }
+    }
+}
+
+/// Comments from different places. Each says which story it's about.
+pub fn draw_remarks(s: State, mut v: web.View<Msg>) {
+    draw_title(s, mut v)
+    draw_intro(s, mut v)
+    draw_all(s, mut v)
+}
+
+priv fn draw_story(s: State, story: Story, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("story")
+        v.h1 { v => link(story.title, story.link, mut v) }
+        v.div { v =>
+            v.class("meta")
+            if story.can_vote { vote_button(story.voted, story.points, .VoteStory, mut v) } else if !story.points.is_empty() { fact("${story.points} points", mut v) }
+            fact_link(story.site, "from?site=${story.site}", mut v)
+            fact_link(story.author, "user?id=${story.author}", mut v)
+            fact(story.age, mut v)
+            // The rest only sends you to log in without an account.
+            if !s.account.label.is_empty() { draw_acts(story.acts, mut v) }
+        }
+        if story.text is .Some(node) { draw_body(s.page.doc, node, "text", mut v) }
+    }
+}
+
+priv fn draw_about(s: State, about: Comment, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("story")
+        if about.on is .Some(on) { draw_on(on, mut v) }
+        v.div { v =>
+            v.class("meta")
+            if about.can_vote { vote_button(about.voted, "", .VoteStory, mut v) }
+            fact_link(about.author, "user?id=${about.author}", mut v)
+            fact(about.age, mut v)
+            draw_acts(about.acts, mut v)
+        }
+        if about.body is .Some(node) { draw_body(s.page.doc, node, "text", mut v) }
+    }
+}
+
+priv fn draw_on(on: Link, mut v: web.View<Msg>) {
+    v.p { v =>
+        v.class("on")
+        link(on.label, on.href, mut v)
+    }
+}
+
+priv fn draw_choices(choices: Vec<Choice>, mut v: web.View<Msg>) {
+    let most: u64 = 1u64
+    for k in 0..choices.len() {
+        if choices[k].points > most { most = choices[k].points }
+    }
+    v.div { v =>
+        v.class("choices")
+        for k in 0..choices.len() {
+            let c = choices[k]
+            v.div { v =>
+                v.class("choice")
+                v.div { v =>
+                    v.class("points")
+                    if c.can_vote { vote_button(c.voted, "${c.points}", .VoteChoice(k), mut v) } else { v.text("${c.points}") }
+                }
+                v.div { v =>
+                    v.text(c.text)
+                    v.div { v =>
+                        v.class("share")
+                        v.style_attr("width:${c.points * 100u64 / most}%")
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn write_box(s: State, mut v: web.View<Msg>) {
+    if !s.writing {
+        v.button { v =>
+            v.class("write")
+            v.type_attr("button")
+            v.on_click(.Write)
+            v.text(if s.about is .Some(_) { "Write a reply…" } else { "Write a comment…" })
+        }
+        return
+    }
+    v.form { v =>
+        v.class("writing")
+        v.on_submit(.Post)
+        v.textarea { v =>
+            v.name_attr("text")
+            v.attr("rows", "6")
+            v.attr("autofocus", "")
+            v.aria_label("Your comment")
+        }
+        v.div { v =>
+            v.button { v =>
+                v.class("post")
+                v.type_attr("submit")
+                v.text("Post")
+            }
+            if s.here != "reply" { quiet_button("Cancel", .Write, mut v) }
+            link("How to format it", "formatdoc", mut v)
+        }
+    }
+}
+
+priv fn draw_answers(s: State, mut v: web.View<Msg>) {
+    let total = s.comments.len()
+    if s.here == "reply" { return }
+    v.div { v =>
+        v.class("count")
+        v.span { v => v.text(if total == 0u64 { "No comments yet" } else if total == 1u64 { "1 comment" } else { "$total comments" }) }
+        if total > 1u64 { quiet_button(if all_folded(s) { "Open all" } else { "Fold all" }, .FoldAll, mut v) }
+    }
+    draw_all(s, mut v)
+}
+
+priv fn draw_all(s: State, mut v: web.View<Msg>) {
+    let at: u64 = 0u64
+    while at < s.comments.len() {
+        draw_comment(s, at, mut v)
+        at = s.comments[at].end
+    }
+    next_page("More comments", s.more, mut v)
+}
+
+priv fn draw_comment(s: State, at: u64, mut v: web.View<Msg>) {
+    let c = s.comments[at]
+    let _ = v.open("article")
+    v.key("${c.id}")
+    v.id("${c.id}")
+    v.class(if c.depth == 0u64 { "c top" } else if c.depth > 5u64 { "c deep" } else { "c" })
+    if s.kind == .Remarks {
+        if c.on is .Some(on) { draw_on(on, mut v) }
+    }
+    v.div { v =>
+        v.class("own")
+        draw_head(s, c, at, mut v)
+        if c.folded { return }
+        if c.body is .Some(node) { draw_body(s.page.doc, node, if c.faded || c.author.is_empty() { "text faded" } else { "text" }, mut v) }
+    }
+    if !c.folded {
+        v.button { v =>
+            v.class("line")
+            v.type_attr("button")
+            v.tabindex("-1")
+            v.aria_label("Fold")
+            v.on_click(.Fold(at))
+        }
+        let next = at + 1u64
+        while next < c.end {
+            draw_comment(s, next, mut v)
+            next = s.comments[next].end
+        }
+    }
+    v.close()
+}
+
+/// The line above a comment: who, when, and what you can do with it.
+priv fn draw_head(s: State, c: Comment, at: u64, mut v: web.View<Msg>) {
+    let replies = c.end - at - 1u64
+    v.div { v =>
+        v.class("head")
+        v.id("h${c.id}")
+        if !c.author.is_empty() {
+            v.a("user?id=${c.author}") { v =>
+                v.class("who")
+                v.text(c.author)
+            }
+            if s.story is .Some(story) {
+                if story.author == c.author { tag("OP", "tag op", "Posted this story", mut v) }
+            }
+            if c.newcomer { tag("new", "tag", "This account is new", mut v) }
+        }
+        v.a("item?id=${c.id}") { v =>
+            v.class("age")
+            v.text(c.age)
+        }
+        v.div { v =>
+            v.class("acts")
+            if !c.folded {
+                for k in 0..c.acts.len() {
+                    // The lines already show whose answer this is.
+                    if c.acts[k].label != "parent" { link(capital(c.acts[k].label), c.acts[k].href, mut v) }
+                }
+                if c.can_vote { vote_button(c.voted, "", .Vote(at), mut v) }
+            }
+        }
+        v.button { v =>
+            v.class("fold")
+            v.type_attr("button")
+            v.aria("expanded", if c.folded { "false" } else { "true" })
+            v.aria_label(if c.folded { "Open" } else { "Fold" })
+            v.on_click(.Fold(at))
+            v.text(if !c.folded { "–" } else if replies == 0u64 { "+" } else if replies == 1u64 { "1 reply +" } else { "$replies replies +" })
+        }
+    }
+}
+
+priv fn tag(label: str, class: str, why: str, mut v: web.View<Msg>) {
+    v.span { v =>
+        v.class(class)
+        v.title_attr(why)
+        v.text(label)
+    }
+}
+
+pub fn draw_body(d: ext.Doc, node: u64, class: str, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class(class)
+        draw_text(d, node, mut v)
+    }
+}

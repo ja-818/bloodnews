@@ -57,11 +57,11 @@ test "draws formatting and safe links, and nothing else" {
 }
 
 test "opens with what was saved" {
-    let raw = "url=https%3A%2F%2Fa.b%2Fx&dark=1&saved.theme=light\n<p>hi\nthere</p>"
+    let raw = "url=https%3A%2F%2Fa.b%2Fx&theme=dark&saved.size=big\n<p>hi\nthere</p>"
     let p = Page.read(std.bytes.of_str(raw))
     assert p.url == "https://a.b/x"
-    assert p.dark
-    assert p.saved("theme") == "light"
+    assert p.theme == "dark"
+    assert p.saved("size") == "big"
     assert p.saved("other") == ""
     assert p.doc.text(ROOT) == "hi\nthere"
 }

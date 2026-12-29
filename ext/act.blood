@@ -14,5 +14,10 @@ pub fn submit<Msg>(mut cmds: web.Cmds<Msg>, form: str, field: str, value: str) {
 /// Scrolls to the next element of your UI that matches and starts below the top of the screen.
 pub fn scroll_next<Msg>(mut cmds: web.Cmds<Msg>, selector: str) { cmds.port("ext", "next\n$selector") }
 
-/// Takes your UI away and shows the original page, until the reader reloads.
+/// Sets how your UI looks, on every open page and from now on: `system`, `light` or `dark`. Your CSS
+/// follows with `light-dark()`, and `page.theme` says which one it was when the page opened.
+pub fn set_theme<Msg>(mut cmds: web.Cmds<Msg>, theme: str) { cmds.port("ext", "theme\n$theme") }
+
+/// Turns the extension off, as its button in the browser does, and shows the original page. The icon
+/// in the corner turns it on again.
 pub fn show_original<Msg>(mut cmds: web.Cmds<Msg>) { cmds.port("ext", "original") }

@@ -3,8 +3,8 @@ namespace ext
 
 pub struct Page {
     pub url: str
-    /// Whether the reader's system is in dark mode.
-    pub dark: bool
+    /// What the reader chose with `ext.set_theme`: `light`, `dark`, or `system` until they do.
+    pub theme: str
     pub doc: Doc
     priv kept: web.FormData
 }
@@ -17,7 +17,7 @@ pub fn Page.read(bytes: [u8]) -> Page {
     let html = if cut < raw.len() { raw[(cut + 1u64)..raw.len()].clone() } else { "" }
     Page {
         url: kept.get("url") ?? "",
-        dark: (kept.get("dark") ?? "") == "1",
+        theme: kept.get("theme") ?? "system",
         doc: Doc.parse(move html),
         kept: move kept,
     }
@@ -25,7 +25,7 @@ pub fn Page.read(bytes: [u8]) -> Page {
 
 /// A page for tests, as if the extension had just opened on it.
 pub fn Page.of(url: str, move html: str) -> Page {
-    Page { url: url.clone(), dark: false, doc: Doc.parse(move html), kept: web.FormData.new() }
+    Page { url: url.clone(), theme: "system", doc: Doc.parse(move html), kept: web.FormData.new() }
 }
 
 /// What `cmds.storage_set(key, ...)` last saved, or an empty string.

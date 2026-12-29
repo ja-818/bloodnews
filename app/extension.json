@@ -1,19 +1,6 @@
 {
   "name": "BloodNews",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Hacker News you can actually read. Built in Blood.",
-  "matches": [
-    "https://news.ycombinator.com/",
-    "https://news.ycombinator.com/news*",
-    "https://news.ycombinator.com/newest*",
-    "https://news.ycombinator.com/front*",
-    "https://news.ycombinator.com/ask*",
-    "https://news.ycombinator.com/show*",
-    "https://news.ycombinator.com/jobs*",
-    "https://news.ycombinator.com/best*",
-    "https://news.ycombinator.com/active*",
-    "https://news.ycombinator.com/from*",
-    "https://news.ycombinator.com/submitted*",
-    "https://news.ycombinator.com/item*"
-  ]
+  "matches": ["https://news.ycombinator.com/*"]
 }

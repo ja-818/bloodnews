@@ -1,5 +1,21 @@
-/// Turns Hacker News' own page into a list of stories, or a story and its comments.
+/// Turns Hacker News' own pages into what we draw: stories, comments, a person, or a page to read.
 namespace bloodnews
+
+/// What a page is.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// A list of stories.
+    Stories
+    /// A list of comments from different places.
+    Remarks
+    /// A story or a comment, with what people answered.
+    Thread
+    Person
+    /// The guidelines and the like.
+    Reading
+    /// Hacker News' list of its own lists.
+    Lists
+}
 
 pub struct Comment {
     pub id: u64
@@ -14,7 +30,10 @@ pub struct Comment {
     pub newcomer: bool
     pub can_vote: bool
     pub voted: bool
-    pub reply: str
+    /// Reply, and edit and delete when it's yours.
+    pub acts: Vec<Link>
+    /// The story it's about, when the page doesn't say so already.
+    pub on: Option<Link>
     pub folded: bool
 }
 
@@ -31,85 +50,123 @@ pub struct Story {
     pub text: Option<u64>
     pub can_vote: bool
     pub voted: bool
+    /// Hide, favorite, flag... for people with an account.
+    pub acts: Vec<Link>
 }
 
-/// The comment a page is about, when it's about one comment rather than a story.
-pub struct Context {
-    pub parent: str
-    pub thread: str
-    pub story: str
+/// One of the answers of a poll.
+pub struct Choice {
+    pub id: u64
+    pub text: str
+    pub points: u64
+    pub can_vote: bool
+    pub voted: bool
+}
+
+pub struct Link {
+    pub label: str
+    pub href: str
+}
+
+pub struct Person {
+    pub name: str
+    pub joined: str
+    pub karma: str
+    pub about: Option<u64>
+    /// Whether it's you. Then the page is also your settings, which stay as Hacker News has them.
+    pub mine: bool
 }
 
 pub struct State {
     pub page: ext.Page
-    /// The stories, on a page that lists them. The rest of the state is for a page with comments.
+    /// The last part of the address, such as `newest`. Empty for the front page.
+    pub here: str
+    pub kind: Kind
+    /// Who is logged in, or a link to do so with an empty label.
+    pub account: Link
+    /// Whose stories or comments these are, on the pages about one person.
+    pub owner: str
     pub rows: Vec<Story>
-    pub account: Account
     pub story: Option<Story>
     pub about: Option<Comment>
-    pub context: Context
+    pub choices: Vec<Choice>
     pub comments: Vec<Comment>
+    pub person: Option<Person>
     pub more: str
     pub can_write: bool
     pub writing: bool
-    pub dark: bool
 }
 
-/// Who is logged in, or an empty name and a link to do so.
-pub struct Account {
-    pub name: str
-    pub link: str
-}
-
-/// Reads the page. `None` when it isn't one we know, such as a poll or "No such item", so Hacker
-/// News' own page stays.
+/// Reads the page. `None` when it isn't one we know, such as a form or "No such item", so Hacker News'
+/// own page stays.
 pub fn start(move page: ext.Page) -> Option<State> {
-    let saved = page.saved("theme")
-    let dark = if saved.is_empty() { page.dark } else { saved == "dark" }
+    let here = place(page.url)
+    // A form we don't draw, such as the one to edit a comment. Your profile has one too: see `read_person`.
+    let forms = page.doc.all(ext.ROOT, "form[method=post]")
+    for k in 0..forms.len() {
+        if here != "user" && page.doc.attr(forms[k], "action") != "comment" { return .None }
+    }
     let account = read_account(page.doc)
     let more = link_of(page.doc, ext.ROOT, "a.morelink")
-    let .Some(top) = page.doc.first(ext.ROOT, ".fatitem") else {
-        let rows = read_rows(page.doc)
-        if rows.len() == 0u64 { return .None }
-        return .Some(State {
-            rows: move rows,
-            account: move account,
-            story: .None,
-            about: .None,
-            context: Context { parent: "", thread: "", story: "" },
-            comments: [],
-            more: move more,
-            can_write: false,
-            writing: false,
-            dark,
-            page: move page,
-        })
-    }
-    let .Some(item) = page.doc.first(top, "tr.athing") else { return .None }
-    if page.doc.all(top, "tr.athing").len() > 1u64 { return .None }
-
-    let is_story = page.doc.matches(item, ".submission")
-    let rows = page.doc.all(ext.ROOT, "tr.comtr")
-    let comments: Vec<Comment> = Vec.with_capacity(rows.len())
-    for k in 0..rows.len() {
-        let indent = page.doc.first(rows[k], "td.ind") ?? rows[k]
-        comments.push(read_comment(page.doc, rows[k], number(page.doc.attr(indent, "indent"))))
-    }
-    close_threads(mut comments)
-
-    .Some(State {
-        rows: [],
+    let s = State {
+        kind: .Stories,
+        owner: if here is "user" | "submitted" | "threads" | "favorites" { asked_for(page.url, "id") } else { "" },
+        here: move here,
         account: move account,
-        story: if is_story { .Some(read_story(page.doc, top, item)) } else { .None },
-        about: if is_story { .None } else { .Some(read_comment(page.doc, item, 0u64)) },
-        context: read_context(page.doc, top),
-        comments: move comments,
+        rows: [],
+        story: .None,
+        about: .None,
+        choices: [],
+        comments: [],
+        person: .None,
         more: move more,
-        can_write: page.doc.first(top, "textarea[name=text]") is .Some(_),
+        can_write: false,
         writing: false,
-        dark,
         page: move page,
-    })
+    }
+    let known = match s.here {
+        "newsguidelines.html" | "newsfaq.html" | "showhn.html" | "security.html" | "formatdoc" => {
+            s.kind = .Reading
+            s.page.doc.first(ext.ROOT, "td") is .Some(_)
+        }
+        "lists" | "leaders" => {
+            s.kind = .Lists
+            s.page.doc.first(ext.ROOT, "#bigbox") is .Some(_)
+        }
+        "user" => read_person(mut s),
+        "reply" => s.page.doc.first(ext.ROOT, "form[action=comment]") is .Some(_) && read_thread(mut s, ext.ROOT),
+        _ => if s.page.doc.first(ext.ROOT, ".fatitem") is .Some(top) { read_thread(mut s, top) } else { read_list(mut s) },
+    }
+    if known { .Some(move s) } else { .None }
+}
+
+/// The last part of the address, which says which page this is. The front page has two names.
+pub fn place(url: str) -> str {
+    let from = std.text.find(url, "://") catch { NotFound => { return "" } }
+    let slash = std.text.find_from(url, "/", from + 3u64) catch { NotFound => { return "" } }
+    let to = slash + 1u64
+    while to < url.len() && url.byte(to) != '?' && url.byte(to) != '#' { to += 1u64 }
+    let name = url[(slash + 1u64)..to].clone()
+    if name == "news" { "" } else { name }
+}
+
+/// The value of `name` in the address: `pg` for `id` in `user?id=pg`.
+pub fn asked_for(url: str, name: str) -> str {
+    let from = std.text.find(url, "?") catch { NotFound => { return "" } }
+    let to = std.text.find_from(url, "#", from) catch { NotFound => url.len() }
+    web.form_parse(url[(from + 1u64)..to].clone()).get(name) ?? ""
+}
+
+/// A list of stories, or of comments. An empty one still says so in its own words.
+priv fn read_list(mut s: State) -> bool {
+    s.rows = read_rows(s.page.doc)
+    if s.rows.len() > 0u64 { return true }
+    s.comments = read_comments(s.page.doc)
+    if s.comments.len() > 0u64 {
+        s.kind = .Remarks
+        return true
+    }
+    s.here is "submitted" | "threads" | "favorites" && !s.owner.is_empty() && s.page.doc.first(ext.ROOT, "#bigbox") is .Some(_)
 }
 
 /// Every story on a page that lists them. Each one's title is in one table row, and its points,
@@ -123,9 +180,43 @@ priv fn read_rows(d: ext.Doc) -> Vec<Story> {
     out
 }
 
-priv fn read_account(d: ext.Doc) -> Account {
-    if d.first(ext.ROOT, "a#me") is .Some(me) { return Account { name: d.text(me), link: d.attr(me, "href") } }
-    Account { name: "", link: link_of(d, ext.ROOT, "a[href^=login]") }
+/// `top` has the story or comment the page is about, and the box to answer it.
+priv fn read_thread(mut s: State, top: u64) -> bool {
+    let items = s.page.doc.all(top, "tr.athing")
+    if items.len() == 0u64 { return false }
+    s.kind = .Thread
+    if s.page.doc.matches(items[0], ".submission") {
+        s.story = .Some(read_story(s.page.doc, top, items[0]))
+        for k in 1..items.len() {
+            if s.page.doc.first(items[k], "td.comment") is .None { return false }
+            s.choices.push(read_choice(s.page.doc, top, items[k]))
+        }
+    } else {
+        s.about = .Some(read_comment(s.page.doc, items[0], 0u64))
+    }
+    s.comments = read_comments(s.page.doc)
+    s.can_write = s.page.doc.first(top, "textarea[name=text]") is .Some(_)
+    s.writing = s.can_write && s.here == "reply"
+    true
+}
+
+priv fn read_comments(d: ext.Doc) -> Vec<Comment> {
+    let rows = d.all(ext.ROOT, "tr.comtr")
+    // The lists of comments call their rows something else.
+    if rows.len() == 0u64 && d.first(ext.ROOT, ".fatitem") is .None { rows = d.all(ext.ROOT, "tr.athing") }
+    let out: Vec<Comment> = Vec.with_capacity(rows.len())
+    for k in 0..rows.len() {
+        if d.first(rows[k], ".comment") is .None { continue }
+        let indent = d.first(rows[k], "td.ind") ?? rows[k]
+        out.push(read_comment(d, rows[k], number(d.attr(indent, "indent"))))
+    }
+    close_threads(mut out)
+    out
+}
+
+priv fn read_account(d: ext.Doc) -> Link {
+    if d.first(ext.ROOT, "a#me") is .Some(me) { return Link { label: d.text(me), href: d.attr(me, "href") } }
+    Link { label: "", href: link_of(d, ext.ROOT, "a[href^=login]") }
 }
 
 /// `item` is the row with the title, and `top` is where the points and the author are.
@@ -133,24 +224,26 @@ priv fn read_story(d: ext.Doc, top: u64, item: u64) -> Story {
     let line = d.first(item, ".titleline") ?? item
     let id = d.attr(item, "id")
     let text = d.first(top, ".toptext")
+    let facts = d.first(top, ".subline") ?? top
     Story {
         id: number(id),
         title: d.text_of(line, "a"),
         link: link_of(d, line, "a"),
         site: d.text_of(line, ".sitestr"),
-        author: d.text_of(top, "a[href^=user?id=]"),
-        age: short_age(d.text_of(top, ".age")),
-        points: first_word(d.text_of(top, ".score")),
-        replies: read_replies(d, top),
+        author: d.text_of(facts, "a[href^=user?id=]"),
+        age: short_age(d.text_of(facts, ".age")),
+        points: first_word(d.text_of(facts, ".score")),
+        replies: read_replies(d, facts),
         text: if text is .Some(node) && !d.text(node).trim().is_empty() { text } else { .None },
         can_vote: d.first(item, "#up_$id") is .Some(_),
-        voted: d.first(top, "#un_$id") is .Some(_),
+        voted: d.first(facts, "#un_$id") is .Some(_),
+        acts: read_acts(d, facts),
     }
 }
 
 /// "56 comments" is 56, and "discuss" is 0. A job has neither.
-priv fn read_replies(d: ext.Doc, top: u64) -> str {
-    let links = d.all(top, "a[href^=item?id=]")
+priv fn read_replies(d: ext.Doc, facts: u64) -> str {
+    let links = d.all(facts, "a[href^=item?id=]")
     if links.len() == 0u64 { return "" }
     let text = d.text(links[links.len() - 1u64])
     if text == "discuss" { return "0" }
@@ -158,6 +251,17 @@ priv fn read_replies(d: ext.Doc, top: u64) -> str {
     let to: u64 = 0u64
     while to < text.len() && text.byte(to) >= '0' && text.byte(to) <= '9' { to += 1u64 }
     text[0u64..to].clone()
+}
+
+priv fn read_choice(d: ext.Doc, top: u64, item: u64) -> Choice {
+    let id = d.attr(item, "id")
+    Choice {
+        id: number(id),
+        text: d.text_of(item, "td.comment"),
+        points: number(first_word(d.text_of(top, "#score_$id"))),
+        can_vote: d.first(item, "#up_$id") is .Some(_),
+        voted: d.first(top, "#un_$id") is .Some(_),
+    }
 }
 
 priv fn read_comment(d: ext.Doc, row: u64, depth: u64) -> Comment {
@@ -176,27 +280,67 @@ priv fn read_comment(d: ext.Doc, row: u64, depth: u64) -> Comment {
         newcomer: if author is .Some(a) { d.first(a, "font") is .Some(_) } else { false },
         can_vote: d.first(row, "#up_$id") is .Some(_),
         voted: d.first(row, "#un_$id") is .Some(_),
-        reply: link_of(d, row, "a[href^=reply?id=]"),
+        acts: read_acts(d, row),
+        on: read_on(d, row),
         folded: false,
     }
 }
 
-/// `navs` holds "parent", "context" and "on: story" on a comment's own page.
-priv fn read_context(d: ext.Doc, top: u64) -> Context {
-    let out = Context { parent: "", thread: "", story: "" }
-    let .Some(navs) = d.first(top, ".navs") else { return out }
-    let links = d.all(navs, "a")
+/// "on: The story", with a link to the comment in its thread.
+priv fn read_on(d: ext.Doc, row: u64) -> Option<Link> {
+    let .Some(on) = d.first(row, ".onstory") else { return .None }
+    let .Some(story) = d.first(on, "a") else { return .None }
+    let href = d.attr(story, "href")
+    let links = d.all(row, "a")
     for k in 0..links.len() {
-        match d.text(links[k]) {
-            "parent" => out.parent = d.attr(links[k], "href"),
-            "context" => out.thread = d.attr(links[k], "href"),
+        if d.text(links[k]) == "context" { href = d.attr(links[k], "href") }
+    }
+    .Some(Link { label: d.attr(story, "title"), href: move href })
+}
+
+/// What Hacker News lets this person do here, in its own words and through its own links.
+priv fn read_acts(d: ext.Doc, node: u64) -> Vec<Link> {
+    let out: Vec<Link> = []
+    let links = d.all(node, "a")
+    for k in 0..links.len() {
+        let label = d.text(links[k]).trim()
+        match label {
+            "reply" | "edit" | "delete" | "undelete" | "parent" | "flag" | "unflag" | "favorite" | "un-favorite" | "hide" | "un-hide" => {
+                out.push(Link { label: move label, href: d.attr(links[k], "href") })
+            }
             _ => {}
         }
     }
-    if d.first(top, ".onstory") is .Some(on) {
-        if d.first(on, "a") is .Some(a) { out.story = d.attr(a, "title") }
-    }
     out
+}
+
+/// A profile is a table with a name for each fact. Your own is a form with the same names.
+priv fn read_person(mut s: State) -> bool {
+    // This is how our link to the settings asks for the original.
+    if !asked_for(s.page.url, "settings").is_empty() { return false }
+    let person = Person { name: "", joined: "", karma: "", about: .None, mine: false }
+    let rows = s.page.doc.all(ext.ROOT, "tr")
+    for k in 0..rows.len() {
+        let cells = s.page.doc.children(rows[k])
+        if cells.len() < 2u64 { continue }
+        let cell = cells[cells.len() - 1u64]
+        match s.page.doc.text(cells[0]).trim() {
+            "user:" => person.name = s.page.doc.text(cell).trim(),
+            "created:" => person.joined = s.page.doc.text(cell).trim(),
+            "karma:" => person.karma = s.page.doc.text(cell).trim(),
+            "about:" => {
+                let own = s.page.doc.first(cell, "textarea")
+                person.mine = own is .Some(_)
+                person.about = .Some(own ?? cell)
+            }
+            _ => {}
+        }
+    }
+    if person.name.is_empty() || person.karma.is_empty() { return false }
+    s.kind = .Person
+    s.owner = person.name.clone()
+    s.person = .Some(move person)
+    true
 }
 
 /// Sets where each comment's replies end: at the next comment that isn't deeper.
@@ -225,9 +369,9 @@ priv fn first_word(s: str) -> str {
     parts[0].clone()
 }
 
-/// "16 hours ago" becomes "16h ago". Older dates, such as "on March 1, 2008", stay as they are.
+/// "16 hours ago" becomes "16h ago", and "0 minutes ago" is now. Older dates, such as "on March 1, 2008", stay as they are.
 pub fn short_age(s: str) -> str {
     let parts = s.split(" ")
     if parts.len() != 3u64 || parts[2] != "ago" || parts[1].is_empty() { return s.clone() }
-    "${parts[0]}${parts[1][0..1]} ago"
+    if parts[0] == "0" { "now" } else { "${parts[0]}${parts[1][0..1]} ago" }
 }

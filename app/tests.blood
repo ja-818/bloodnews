@@ -4,7 +4,7 @@ namespace bloodnews
 priv fn thread(rows: [(u64, u64)]) -> Option<State> {
     let html = "<table class=\"fatitem\"><tr class=\"athing submission\" id=\"1\"><td><span class=\"titleline\"><a href=\"https://a.b/\">Title</a></span></td></tr><tr><td><span class=\"score\">7 points</span> <a href=\"user?id=ana\">ana</a> <span class=\"age\">2 days ago</span></td></tr></table>"
     for (id, depth) in rows {
-        html.push("<tr class=\"athing comtr\" id=\"$id\"><td class=\"ind\" indent=\"$depth\"></td><td><a href=\"user?id=ana\">ana</a><div class=\"commtext c00\">Text $id</div></td></tr>")
+        html.push("<tr class=\"athing comtr\" id=\"$id\"><td class=\"ind\" indent=\"$depth\"></td><td><a href=\"user?id=ana\">ana</a><div class=\"comment\"><div class=\"commtext c00\">Text $id</div></div></td></tr>")
     }
     start(ext.Page.of("https://news.ycombinator.com/item?id=1", move html))
 }
@@ -37,9 +37,34 @@ test "reads the story" {
     assert !s.can_write
 }
 
+test "knows a page by its address" {
+    assert place("https://news.ycombinator.com/") == ""
+    assert place("https://news.ycombinator.com/news?p=2") == ""
+    assert place("https://news.ycombinator.com/?p=2") == ""
+    assert place("https://news.ycombinator.com/newest#1") == "newest"
+    assert asked_for("https://news.ycombinator.com/user?id=ana&x=1#top", "id") == "ana"
+    assert asked_for("https://news.ycombinator.com/user", "id") == ""
+}
+
+test "leaves pages with a form it doesn't draw alone" {
+    let url = "https://news.ycombinator.com/item?id=1"
+    let item = "<table class=\"fatitem\"><tr class=\"athing\" id=\"1\"><td><div class=\"comment\">Hi</div></td></tr></table>"
+    assert start(ext.Page.of(url, item.clone())) is .Some(_)
+    assert start(ext.Page.of(url, "$item<form method=\"post\" action=\"comment\"></form>")) is .Some(_)
+    assert start(ext.Page.of(url, "$item<form method=\"post\" action=\"/xedit\"></form>")) is .None
+    assert start(ext.Page.of("https://news.ycombinator.com/login", "<form method=\"post\"></form>")) is .None
+    assert start(ext.Page.of("https://news.ycombinator.com/item?id=2", "No such item.")) is .None
+}
+
+test "words" {
+    assert capital("un-favorite") == "Un-favorite"
+    assert capital("") == ""
+}
+
 test "short ages" {
     assert short_age("16 hours ago") == "16h ago"
     assert short_age("1 minute ago") == "1m ago"
+    assert short_age("0 minutes ago") == "now"
     assert short_age("on March 1, 2008") == "on March 1, 2008"
     assert short_age("") == ""
 }
