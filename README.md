@@ -1,5 +1,7 @@
 # BloodNews
 
+[![BloodPkg](https://bloodpkg.org/badge/ja-818/bloodnews.svg)](https://bloodpkg.org/pkg/ja-818/bloodnews/)
+
 Hacker News you can actually read. A Chrome extension written in [Blood](https://blood-lang.org).
 
 | Stories | Comments |
